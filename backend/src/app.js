@@ -7,6 +7,7 @@ const { assignDriver } = require('./services/matching');
 const { sendToUser } = require('./ws/socket');
 const { trackRiderDemand, getSurgeMultiplier } = require('./services/pricing');
 const { register, httpRequestDuration } = require('./metrics');
+const { updateDriverLocation } = require('./services/location');
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -88,13 +89,21 @@ app.post('/driver/:id/location', async (req, res) => {
   try {
     const { id } = req.params;
     const { lat, lng, riderId } = req.body;
-    await redis.geoadd('drivers:locations', lng, lat, id);
 
-    if (riderId) {
-      sendToUser(riderId, { type: 'driver_location', driverId: id, lat, lng });
+    const latN = Number(lat);
+    const lngN = Number(lng);
+    if (!Number.isFinite(latN) || !Number.isFinite(lngN) ||
+        Math.abs(latN) > 85.05112878 || Math.abs(lngN) > 180) {
+      return res.status(400).json({ error: 'lat/lng must be valid coordinates' });
     }
 
-    res.json({ status: 'updated', id, lat, lng });
+    const available = await updateDriverLocation(id, latN, lngN);
+
+    if (riderId) {
+      sendToUser(riderId, { type: 'driver_location', driverId: id, lat: latN, lng: lngN });
+    }
+
+    res.json({ status: 'updated', id, lat: latN, lng: lngN, available });
   } catch (err) {
     console.error('Redis error in location update:', err.message);
     res.status(503).json({ error: 'Service temporarily unavailable' });
