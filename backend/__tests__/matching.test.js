@@ -3,14 +3,27 @@ const app = require('../src/app');
 const redis = require('../src/config/redis');
 const mongoose = require('mongoose');
 
+const Trip = require('../src/models/Trip');
+
 const TEST_DRIVER = 'test-driver-1';
 
+// Trips left over from a previous run would now trip the unique "one active trip"
+// index, so wipe this test's trips before and after.
+const cleanTrips = () =>
+  Trip.deleteMany({ $or: [{ driverId: TEST_DRIVER }, { riderId: /^test-rider-/ }] });
+
+beforeAll(async () => {
+  await Trip.init(); // wait for the unique indexes to be built
+});
+
 beforeEach(async () => {
+  await cleanTrips();
   await redis.del(`driver:${TEST_DRIVER}:status`);
   await redis.geoadd('drivers:locations', 75.7873, 26.9124, TEST_DRIVER);
 });
 
 afterAll(async () => {
+  await cleanTrips();
   await redis.del(`driver:${TEST_DRIVER}:status`);
   await redis.zrem('drivers:locations', TEST_DRIVER);
   await redis.quit();

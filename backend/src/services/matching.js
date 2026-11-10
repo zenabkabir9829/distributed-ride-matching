@@ -87,6 +87,20 @@ async function assignDriver(driverId, riderId, riderLat, riderLng) {
     rideRequestCounter.labels('success').inc();
     return { success: true, driverId, riderId, tripId: trip._id, eta };
   } catch (err) {
+    // E11000 = the unique "one active trip" index fired. This is NOT an infra
+    // failure, and we must not run the normal rollback: for a driver conflict the
+    // busy flag is correct and must stay; for a rider conflict the driver was
+    // never really taken, so only our busy flag needs clearing.
+    if (err && err.code === 11000) {
+      if (err.keyPattern && err.keyPattern.riderId) {
+        await redis.del(`driver:${driverId}:status`).catch(() => {});
+        rideRequestCounter.labels('failed').inc();
+        return { success: false, reason: 'Rider already has an active trip' };
+      }
+      lockContentionCounter.inc();
+      rideRequestCounter.labels('failed').inc();
+      return { success: false, reason: 'Driver already assigned' };
+    }
     if (claimed) {
       await rollbackAssignment({ driverId, trip, removedFromGeo, driverLat, driverLng });
       rideRequestCounter.labels('infra_error').inc();

@@ -1,13 +1,24 @@
 const express = require('express');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const Trip = require('./models/Trip');
 const redis = require('./config/redis');
 const connectMongo = require('./config/mongo');
 const { assignDriver } = require('./services/matching');
+const { updateDriverLocation } = require('./services/location');
 const { sendToUser } = require('./ws/socket');
 const { trackRiderDemand, getSurgeMultiplier } = require('./services/pricing');
 const { register, httpRequestDuration } = require('./metrics');
-const { updateDriverLocation } = require('./services/location');
+const ACTIVE_STATUSES = ['assigned', 'ongoing'];
+
+// Called when the atomic update matched nothing: either no such trip, or it's
+// already finished. Tell the caller which.
+async function respondNotActive(tripId, res) {
+  const existing = await Trip.findById(tripId);
+  if (!existing) return res.status(404).json({ error: 'Trip not found' });
+  return res.status(400).json({ error: `Trip already ${existing.status}` });
+}
+
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -34,17 +45,18 @@ app.post('/rides/:tripId/cancel', async (req, res) => {
     const { tripId } = req.params;
     const { cancelledBy } = req.body; // 'rider' or 'driver'
 
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ error: 'Trip not found' });
+    if (!mongoose.isValidObjectId(tripId)) return res.status(404).json({ error: 'Trip not found' });
 
-    if (trip.status === 'completed' || trip.status === 'cancelled') {
-      return res.status(400).json({ error: `Trip already ${trip.status}` });
-    }
+    // Atomic check-and-set: only an ACTIVE trip can be cancelled, and if cancel and
+    // complete race, exactly one of them wins.
+    const trip = await Trip.findOneAndUpdate(
+      { _id: tripId, status: { $in: ACTIVE_STATUSES } },
+      { status: 'cancelled' },
+      { new: true }
+    );
+    if (!trip) return respondNotActive(tripId, res);
 
-    trip.status = 'cancelled';
-    await trip.save();
-
-        // Free the driver back into the pool at their last known location
+    // Free the driver back into the pool at their last known location
     await redis.del(`driver:${trip.driverId}:status`);
 
     const lastPosRaw = await redis.get(`driver:${trip.driverId}:lastpos`);
@@ -146,17 +158,27 @@ app.post('/rides/request', async (req, res) => {
 app.post('/rides/:tripId/complete', async (req, res) => {
   try {
     const { tripId } = req.params;
-    const { lat, lng } = req.body;
+    const latN = Number(req.body.lat);
+    const lngN = Number(req.body.lng);
 
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ error: 'Trip not found' });
+    if (!mongoose.isValidObjectId(tripId)) return res.status(404).json({ error: 'Trip not found' });
+    if (!Number.isFinite(latN) || !Number.isFinite(lngN) ||
+        Math.abs(latN) > 85.05112878 || Math.abs(lngN) > 180) {
+      return res.status(400).json({ error: 'lat/lng must be valid coordinates' });
+    }
 
-    trip.status = 'completed';
-    trip.endLocation = { lat, lng };
-    await trip.save();
+    // Atomic check-and-set: a cancelled or already-completed trip can't be completed.
+    const trip = await Trip.findOneAndUpdate(
+      { _id: tripId, status: { $in: ACTIVE_STATUSES } },
+      { status: 'completed', endLocation: { lat: latN, lng: lngN } },
+      { new: true }
+    );
+    if (!trip) return respondNotActive(tripId, res);
 
-    await redis.del(`driver:${trip.driverId}:status`);
-    await redis.geoadd('drivers:locations', lng, lat, trip.driverId);
+    // Free the driver first (so the location script sees them as available), then
+    // put them in the pool at the drop-off point.
+    await redis.del(`driver:${trip.driverId}:status`, `driver:${trip.driverId}:lastpos`);
+    await updateDriverLocation(trip.driverId, latN, lngN);
 
     res.json({ success: true, tripId, status: 'completed' });
   } catch (err) {
