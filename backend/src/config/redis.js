@@ -12,4 +12,7 @@ const redis = process.env.REDIS_URL
   ? new Redis(process.env.REDIS_URL, redisOptions)
   : new Redis({ host: 'localhost', port: 6379, ...redisOptions });
 
+// Without a listener ioredis dumps a stack trace for every failed reconnect.
+redis.on('error', (err) => console.error('Redis error:', err.message));
+
 module.exports = redis;

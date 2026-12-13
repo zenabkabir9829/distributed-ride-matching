@@ -5,6 +5,7 @@ const http = require('http');
 const WebSocket = require('ws');
 const Trip = require('../src/models/Trip');
 const redis = require('../src/config/redis');
+const { signToken } = require('../src/auth');
 const { assignDriver, BUSY_TTL_SEC } = require('../src/services/matching');
 const { setupWebSocket, sendToUser, CHANNEL } = require('../src/ws/socket');
 
@@ -87,7 +88,7 @@ describe('WebSocket fan-out across instances', () => {
 
     const client = new WebSocket(`ws://localhost:${port}`);
     await new Promise((r) => client.on('open', r));
-    client.send(JSON.stringify({ type: 'register', userId: 'u1' }));
+        client.send(JSON.stringify({ type: 'register', token: signToken('u1', 'rider') }));
     await new Promise((r) => setTimeout(r, 100)); // let register + subscribe settle
 
     const got = new Promise((resolve) => client.on('message', (m) => resolve(JSON.parse(m))));

@@ -4,7 +4,7 @@ const redis = require('../src/config/redis');
 const mongoose = require('mongoose');
 
 const Trip = require('../src/models/Trip');
-
+const { signToken } = require('../src/auth');
 const TEST_DRIVER = 'test-driver-1';
 
 // Trips left over from a previous run would now trip the unique "one active trip"
@@ -36,9 +36,10 @@ describe('POST /rides/request - distributed locking', () => {
 
     const responses = await Promise.all(
       riders.map((riderId) =>
-        request(app)
+                request(app)
           .post('/rides/request')
-          .send({ driverId: TEST_DRIVER, riderId })
+          .set({ Authorization: `Bearer ${signToken(riderId, 'rider')}` })
+          .send({ driverId: TEST_DRIVER })
       )
     );
 
@@ -52,7 +53,10 @@ describe('POST /rides/request - distributed locking', () => {
 
 describe('GET /riders/nearby-drivers', () => {
   it('returns the test driver within radius', async () => {
-    const res = await request(app).get('/riders/nearby-drivers').query({
+        const res = await request(app)
+      .get('/riders/nearby-drivers')
+      .set({ Authorization: `Bearer ${signToken('test-rider-x', 'rider')}` })
+      .query({
       lat: 26.913,
       lng: 75.788,
       radiusKm: 10,

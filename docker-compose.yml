@@ -1,31 +1,37 @@
-version: '3.8'
+# Local development stack. Everything is bound to 127.0.0.1 so Redis and Mongo
+# (neither has a password here) aren't reachable from the rest of your network.
 services:
   nginx:
     image: nginx:alpine
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     volumes:
       - ./backend/nginx.conf:/etc/nginx/nginx.conf:ro
+    extra_hosts:
+      # Makes host.docker.internal work on Linux too (Docker Desktop has it built in).
+      - "host.docker.internal:host-gateway"
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
   mongo:
     image: mongo:7
     ports:
-      - "27018:27017"
+      - "127.0.0.1:27018:27017"
     volumes:
       - mongo-data:/data/db
   prometheus:
     image: prom/prometheus:latest
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./backend/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
   grafana:
     image: grafana/grafana:latest
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=admin
 volumes:

@@ -4,4 +4,6 @@ global:
 scrape_configs:
   - job_name: 'ride-matching-backend'
     static_configs:
-      - targets: ['host.docker.internal:4000']
+      # 4001 only exists if you start the second instance; until then
+      # Prometheus simply shows that target as down.
+      - targets: ['host.docker.internal:4000', 'host.docker.internal:4001']

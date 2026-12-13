@@ -10,6 +10,28 @@ async function trackRiderDemand(riderId) {
   await redis.setex(`demand:rider:${riderId}`, 60, '1');
 }
 
+// Counts riders whose 60s TTL key is still alive and sweeps the rest out of the
+// set. One pipelined round trip instead of one EXISTS per rider.
+async function countActiveDemand() {
+  const riderIds = await redis.smembers(DEMAND_SET_KEY);
+  if (riderIds.length === 0) return 0;
+
+  const results = await redis
+    .pipeline(riderIds.map((id) => ['exists', `demand:rider:${id}`]))
+    .exec();
+
+  let active = 0;
+  const stale = [];
+  results.forEach(([err, exists], i) => {
+    if (err) throw err;
+    if (exists) active++;
+    else stale.push(riderIds[i]);
+  });
+
+  if (stale.length > 0) await redis.srem(DEMAND_SET_KEY, ...stale);
+  return active;
+}
+
 async function getSurgeMultiplier(lat, lng, radiusKm = 5) {
   const nearbyDrivers = await redis.geosearch(
     'drivers:locations', 'FROMLONLAT', lng, lat,
@@ -17,17 +39,7 @@ async function getSurgeMultiplier(lat, lng, radiusKm = 5) {
   );
   const availableDrivers = nearbyDrivers.length;
 
-  // Clean expired riders out of the demand set, then count
-  const riderIds = await redis.smembers(DEMAND_SET_KEY);
-  let activeDemand = 0;
-  for (const riderId of riderIds) {
-    const stillActive = await redis.exists(`demand:rider:${riderId}`);
-    if (stillActive) {
-      activeDemand++;
-    } else {
-      await redis.srem(DEMAND_SET_KEY, riderId); // sweep stale entry
-    }
-  }
+  const activeDemand = await countActiveDemand();
 
   if (availableDrivers === 0) return 2.5;
 
